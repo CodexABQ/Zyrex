@@ -3,5 +3,6 @@ database/
 media/
 session/
 config.env
-*.log
-.DS_Store
+.env
+.zyrex-*
+package-lock.json
