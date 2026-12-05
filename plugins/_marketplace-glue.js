@@ -17,6 +17,9 @@ async function postGroupStatus(sock, jid, content) {
   let inner;
   if (media) {
     inner = await generateWAMessageContent({ [media]: content[media], mimetype: content.mimetype, caption: content.caption || '' }, { upload: sock.waUploadToServer });
+    const mm = inner[`${media}Message`];
+    if (mm) mm.contextInfo = { ...(mm.contextInfo || {}), isGroupStatus: true };      // same flag the text status carries
+    else throw new Error('could not prepare the media for a group status');
   } else {
     const bg = content.backgroundColor ? toArgb(content.backgroundColor) : (0xff000000 + Math.floor(Math.random() * 0xffffff)) >>> 0;
     inner = { extendedTextMessage: { text: content.text || '', backgroundArgb: bg, textArgb: 0xffffffff, font: 2, contextInfo: { isGroupStatus: true } } };
