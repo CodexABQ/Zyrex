@@ -203,7 +203,8 @@ const help = cmd(['mphelp', 'mp', 'mpmenu'], 'Marketplace command list', async (
     '*Backup*',
     `• *${p}mpbackup* — sends you a backup file · reply to it with *${p}mpimport* to restore (merges)`, '',
     '*Broadcast*',
-    `• *${p}mpbroadcast text* — message + group status`,
+    `• *${p}mpbroadcast text* — post by your default mode (see *${p}mpbroadcast mode*)`,
+    `• *${p}mpbroadcast -g|-b|-s text* — one time: message only · message + group status · group status only`,
     `• *${p}mpbroadcast ID* — broadcast an existing listing`,
     `• reply to media with *${p}mpbroadcast caption*`,
     '• add *to JID/link* to target one group only', '',
@@ -484,12 +485,12 @@ const mpgroup = cmd(['mpgroup', 'mpgroups'], 'Manage marketplace groups by JID',
 });
 
 // ───────────────────────────── posting ─────────────────────────────
-function startRun(x, { list, groups, withStatus, title, intro }) {
+function startRun(x, { list, groups, withStatus, mode, title, intro }) {
   const names = [];
   const est = mp.estimateMs(list.length, groups.length);
   x.say(`${intro}\n⏱ about ${mp.fmtDur(est)} · send *${x.p}mpcancel* to stop.`).catch(() => {});
   mp.launchPost({
-    getSock: x.getSock, list, groups, withStatus, source: title === 'Broadcast finished' ? 'broadcast' : 'manual',
+    getSock: x.getSock, list, groups, withStatus, mode, source: title === 'Broadcast finished' ? 'broadcast' : 'manual',
     onProgress: ({ done, total }) => {
       if (total >= 6 && done < total && done % 5 === 0) x.say(`⏳ ${done}/${total} listings done…`).catch(() => {});
     },
@@ -577,9 +578,25 @@ const mpcancel = cmd(['mpcancel'], 'Stop a running post / broadcast', async (x) 
   await x.say('Nothing is running.');
 });
 
-const mpbroadcast = cmd(['mpbroadcast', 'mpbc'], 'One-off message (+ group status) to the marketplace groups', async (x) => {
+const MODE_TEXT = { group: 'message only (no group status)', both: 'message + group status', status: 'group status only (no message)' };
+const MODE_ALIAS = { g: 'group', group: 'group', msg: 'group', message: 'group', chat: 'group', b: 'both', both: 'both', all: 'both', s: 'status', status: 'status', st: 'status' };
+
+const mpbroadcast = cmd(['mpbroadcast', 'mpbc'], 'One-off message and/or group status to the marketplace groups', async (x) => {
   let text = x.raw;
   let target = null;
+  // "mpbroadcast mode [group|both|status]" shows / sets the default
+  const mm = text.match(/^mode(?:\s+(\S+))?\s*$/i);
+  if (mm) {
+    if (!mm[1]) return x.say(`📣 Broadcast mode: *${mp.bcMode()}* — ${MODE_TEXT[mp.bcMode()]}\n\nChange it: *${x.p}mpbroadcast mode group* · *both* · *status*\nOne time only: add *-g* (message only), *-b* (both) or *-s* (status only) in front, e.g. *${x.p}mpbroadcast -s Hello*`);
+    const set = MODE_ALIAS[mm[1].toLowerCase()];
+    if (!set) return x.say(`Use *group*, *both* or *status*.`);
+    await mp.setBcMode(set);
+    return x.say(`✅ Broadcast mode is now *${set}* — ${MODE_TEXT[set]}.`);
+  }
+  // one-time flag: -g / -b / -s (also --group, --both, --status) at the start
+  let mode = mp.bcMode();
+  const fm = text.match(/^--?(group|both|status|g|b|s)\b\s*/i);
+  if (fm) { mode = MODE_ALIAS[fm[1].toLowerCase()]; text = text.slice(fm[0].length); x.raw = text; }
   const tm = x.raw.match(/(?:^|\s)to\s+(\S+)\s*$/i);
   if (tm && mp.looksLikeTarget(tm[1])) { target = tm[1]; text = x.raw.slice(0, tm.index).trim(); }
 
@@ -608,7 +625,7 @@ const mpbroadcast = cmd(['mpbroadcast', 'mpbc'], 'One-off message (+ group statu
   const groups = target ? [await mp.resolveGroup(x.getSock, target)] : [...mp.groupList()];
   if (!groups.length) return x.say(`No groups yet — *${x.p}mpgadd* in a group, or *${x.p}mpgroup add JID*.`);
   if (mp.currentRun()) return x.say(`⏳ A post is already running. Stop it with *${x.p}mpcancel*.`);
-  startRun(x, { list: [item], groups, withStatus: true, title: 'Broadcast finished', intro: `📣 Broadcasting to *${groups.length}* group${groups.length === 1 ? '' : 's'} (message + group status)…` });
+  startRun(x, { list: [item], groups, mode, title: 'Broadcast finished', intro: `📣 Broadcasting to *${groups.length}* group${groups.length === 1 ? '' : 's'} (${MODE_TEXT[mode]})…` });
 });
 
 // ───────────────────────────── smart daily post ─────────────────────────────
