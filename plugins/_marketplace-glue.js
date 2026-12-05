@@ -4,21 +4,30 @@ const core = require('../src/core');
 const config = require('../src/config');
 const mp = require('../lib/marketplace');
 
-// Group status (the "status" shown inside a group) — same message the WhatsApp app creates.
+// Group status (the "status" shown inside a group) - the same message the WhatsApp app creates.
+// It must carry a messageSecret (outside AND inside the wrapper) and, for text, the isGroupStatus flag;
+// without them WhatsApp accepts the message but never shows it in the group.
+const crypto = require('crypto');
+const toArgb = (c) => (typeof c === 'number' ? c >>> 0 : parseInt(`FF${String(c || '').replace(/^#/, '').padStart(6, '0')}`.slice(-8), 16) >>> 0);
+
 async function postGroupStatus(sock, jid, content) {
   const lib = await core.baileys();
-  const { generateWAMessageFromContent, proto, prepareWAMessageMedia } = lib;
+  const { generateWAMessageContent, generateWAMessageFromContent } = lib;
   const media = content.image ? 'image' : content.video ? 'video' : null;
-  let message;
+  let inner;
   if (media) {
-    const prepared = await prepareWAMessageMedia({ [media]: content[media], caption: content.caption || '' }, { upload: sock.waUploadToServer });
-    message = media === 'video' ? { videoMessage: prepared.videoMessage } : { imageMessage: prepared.imageMessage };
+    inner = await generateWAMessageContent({ [media]: content[media], mimetype: content.mimetype, caption: content.caption || '' }, { upload: sock.waUploadToServer });
   } else {
-    const bg = content.backgroundColor || (0xff000000 + Math.floor(Math.random() * 0xffffff));
-    message = { extendedTextMessage: { text: content.text || '', backgroundArgb: bg, font: 2 } };
+    const bg = content.backgroundColor ? toArgb(content.backgroundColor) : (0xff000000 + Math.floor(Math.random() * 0xffffff)) >>> 0;
+    inner = { extendedTextMessage: { text: content.text || '', backgroundArgb: bg, textArgb: 0xffffffff, font: 2, contextInfo: { isGroupStatus: true } } };
   }
-  const msg = generateWAMessageFromContent(jid, proto.Message.fromObject({ groupStatusMessageV2: { message } }), { userJid: sock.user.id });
+  const messageSecret = crypto.randomBytes(32);
+  const msg = generateWAMessageFromContent(jid, {
+    messageContextInfo: { messageSecret },
+    groupStatusMessageV2: { message: { ...inner, messageContextInfo: { messageSecret } } },
+  }, { userJid: sock.user && sock.user.id });
   await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
+  return msg;
 }
 
 mp.configure({
