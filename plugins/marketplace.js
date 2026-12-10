@@ -171,6 +171,9 @@ const help = cmd(['mphelp', 'mp', 'mpmenu'], 'Marketplace command list', async (
     `• *${p}mprelist ID* / *all* — bring expired listings back · *${p}mpposted* — what was posted`,
     `• *${p}mpremove ID* — mark inactive (auto-deleted after ${mp.CFG.INACTIVE_DAYS} days)`,
     `• *${p}mprestore ID* — bring an inactive item back`,
+    `• *${p}mparchive ID* (or reply to a post) — move to the archive: kept, but not posted, never expires or auto-deletes`,
+    `• *${p}mparchive all|sell|request* — archive every active product / request · *${p}mplist archived* — see the archive`,
+    `• *${p}mpunarchive ID* / *all|sell|request* — put back on the posting list · *${p}mpdelete archived confirm* — delete the archive`,
     `• *${p}mpview ID* — view details + media`, '',
     '*Requests*',
     `• *${p}mprequest text* — create request`,
@@ -289,14 +292,14 @@ const mpowner = cmd(['mpowner'], 'Get or set the owner number of a listing', asy
   await x.say(`✅ *${item.id}* owner set to ${plus(num)}`);
 });
 
-const BULK = { all: 'all', sell: 'sell', sells: 'sell', product: 'sell', products: 'sell', request: 'request', requests: 'request', expired: 'expired', inactive: 'inactive' };
+const BULK = { all: 'all', sell: 'sell', sells: 'sell', product: 'sell', products: 'sell', request: 'request', requests: 'request', expired: 'expired', inactive: 'inactive', archived: 'archived', archive: 'archived' };
 const mpdelete = cmd(['mpdelete'], 'Permanently delete listings (reply to a post, or use IDs)', async (x) => {
   const kind = BULK[(x.toks[0] || '').toLowerCase()];
   if (kind && !x.m.quoted || kind && x.toks.length > 1 && /^(confirm|yes|y)$/i.test(x.toks[1])) {
     const all = Object.values(mp.items());
-    const n = all.filter({ all: () => true, sell: (i) => i.type === 'sell', request: (i) => i.type === 'request', expired: (i) => i.status === 'expired', inactive: (i) => i.status === 'inactive' }[kind]).length;
+    const n = all.filter({ all: (i) => i.status !== 'archived', sell: (i) => i.type === 'sell' && i.status !== 'archived', request: (i) => i.type === 'request' && i.status !== 'archived', expired: (i) => i.status === 'expired', inactive: (i) => i.status === 'inactive', archived: (i) => i.status === 'archived' }[kind]).length;
     if (!n) return x.say(`Nothing to delete (${kind === 'all' ? 'no listings' : kind}).`);
-    const word = { all: 'listings', sell: 'products', request: 'requests', expired: 'expired listings', inactive: 'inactive listings' }[kind];
+    const word = { all: 'listings (archived ones are kept)', sell: 'products (archived ones are kept)', request: 'requests (archived ones are kept)', expired: 'expired listings', inactive: 'inactive listings', archived: 'archived listings' }[kind];
     if (!confirmed(x.toks)) return x.say(`⚠️ This permanently deletes *${n}* ${word} with their media.\nSend *${x.p}mpdelete ${x.toks[0].toLowerCase()} confirm* to do it.`);
     const ids = await mp.deleteAll(kind);
     return x.say(`🗑 Deleted *${ids.length}* ${word}.`);
@@ -318,15 +321,54 @@ const mpremove = cmd(['mpremove'], 'Mark listings inactive', async (x) => {
 const mprestore = cmd(['mprestore'], 'Bring an inactive listing back', async (x) => {
   const { found, unknown } = pickItems(x);
   if (!found.length) return x.say(unknown.length ? `⚠️ Not found: ${unknown.join(', ')}` : `Usage: *${x.p}mprestore ID*`);
-  for (const it of found) await mp.setActive(it.id);
+  for (const it of found) { if (it.status === 'archived') await mp.unarchiveItem(it.id); else await mp.setActive(it.id); }
   await x.say(`✅ Active again: ${found.map((i) => i.id).join(', ')}${unknown.length ? `\n⚠️ Not found: ${unknown.join(', ')}` : ''}`);
+});
+
+const mparchive = cmd(['mparchive', 'mparc'], 'Move listings to the archive (kept, but never posted)', async (x) => {
+  const first = (x.toks[0] || '').toLowerCase();
+  const kind = { all: 'all', sell: 'sell', sells: 'sell', product: 'sell', products: 'sell', request: 'request', requests: 'request' }[first];
+  if (kind && !x.m.quoted || kind && x.toks.length === 1) {
+    const ids = await mp.archiveMany(kind);
+    if (!ids.length) return x.say('Nothing active to archive.');
+    return x.say(`📦 Archived *${ids.length}* ${kind === 'all' ? 'listing' : kind === 'sell' ? 'product' : 'request'}${ids.length === 1 ? '' : 's'}. They stay saved but are not posted.\nBack: *${x.p}mpunarchive all* · see: *${x.p}mplist archived*`);
+  }
+  if (first === 'list') return x.say(`Use *${x.p}mplist archived*.`);
+  const { found, unknown } = pickItems(x);
+  if (!found.length) return x.say(unknown.length ? `⚠️ Not found: ${unknown.join(', ')}` : `Usage: *${x.p}mparchive ID* (or reply to its post) · *${x.p}mparchive all|sell|request*`);
+  const done = [], was = [];
+  for (const it of found) { if (it.status === 'archived') was.push(it.id); else { await mp.archiveItem(it.id); done.push(it.id); } }
+  const out = [];
+  if (done.length) out.push(`📦 Archived: ${done.join(', ')}\nKept as they are — not posted, no expiry, never auto-deleted. Back: *${x.p}mpunarchive ${done[0]}*`);
+  if (was.length) out.push(`ℹ️ Already archived: ${was.join(', ')}`);
+  if (unknown.length) out.push(`⚠️ Not found: ${unknown.join(', ')}`);
+  await x.say(out.join('\n'));
+});
+
+const mpunarchive = cmd(['mpunarchive', 'mpunarc'], 'Bring archived listings back to the posting list', async (x) => {
+  const first = (x.toks[0] || '').toLowerCase();
+  const kind = { all: 'all', sell: 'sell', sells: 'sell', product: 'sell', products: 'sell', request: 'request', requests: 'request' }[first];
+  if (kind && !x.m.quoted || kind && x.toks.length === 1) {
+    const ids = await mp.unarchiveMany(kind);
+    if (!ids.length) return x.say('📦 Nothing archived to bring back.');
+    return x.say(`✅ Back on the posting list: *${ids.length}* listing${ids.length === 1 ? '' : 's'}.\nTheir expiry clock starts again at their next post.`);
+  }
+  const { found, unknown } = pickItems(x);
+  if (!found.length) return x.say(unknown.length ? `⚠️ Not found: ${unknown.join(', ')}` : `Usage: *${x.p}mpunarchive ID* (or reply to its post) · *${x.p}mpunarchive all|sell|request*`);
+  const done = [], not = [];
+  for (const it of found) { if (await mp.unarchiveItem(it.id)) done.push(it.id); else not.push(it.id); }
+  const out = [];
+  if (done.length) out.push(`✅ Back on the posting list: ${done.join(', ')}\nExpiry restarts at its next post.`);
+  if (not.length) out.push(`ℹ️ Not archived: ${not.join(', ')}`);
+  if (unknown.length) out.push(`⚠️ Not found: ${unknown.join(', ')}`);
+  await x.say(out.join('\n'));
 });
 
 const mpview = cmd(['mpview'], 'View a listing with its media', async (x) => {
   const item = pickItems(x).found[0];
   if (!item) return x.say(`Usage: *${x.p}mpview ID*`);
   const lines = [
-    `*${item.id}* · ${label(item)} · ${item.status === 'inactive' ? '⏸ inactive' : item.status === 'expired' ? '⌛ expired' : '✅ active'}`,
+    `*${item.id}* · ${label(item)} · ${item.status === 'inactive' ? '⏸ inactive' : item.status === 'expired' ? '⌛ expired' : item.status === 'archived' ? '📦 archived' : '✅ active'}`,
     `📝 ${item.caption ? item.caption : '_(no caption)_'}`,
     `📞 Owner: ${plus(item.ownerNumber)}${item.ownerNumber ? ` (wa.me/${item.ownerNumber})` : ''}`,
     `🖼 ${(item.media || []).length} media · posted ${item.postCount || 0}×${item.lastPostedAt ? ` (last ${mp.fmtDate(item.lastPostedAt)})` : ''}`,
@@ -345,7 +387,8 @@ const mpview = cmd(['mpview'], 'View a listing with its media', async (x) => {
 const mplist = cmd(['mplist'], 'List products / requests / owners', async (x) => {
   const sub = (x.toks[0] || '').toLowerCase();
   const all = Object.values(mp.items()).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
-  const act = (t) => all.filter((i) => i.status !== 'inactive' && i.status !== 'expired' && (!t || i.type === t));
+  const act = (t) => all.filter((i) => i.status !== 'inactive' && i.status !== 'expired' && i.status !== 'archived' && (!t || i.type === t));
+  const arch = (t) => all.filter((i) => i.status === 'archived' && (!t || i.type === t));
   const exp = () => all.filter((i) => i.status === 'expired');
   const off = (t) => all.filter((i) => i.status === 'inactive' && (!t || i.type === t));
   const row = (i, withOwner) => `${i.status === 'inactive' ? '⏸ ' : ''}*${i.id}* ${one(i.caption, 34)} · 🖼${(i.media || []).length}${i.postCount ? ` · ${i.postCount}×` : ''}${i.firstPostedAt && i.status === 'active' && mp.expiresAtOf(i) ? ` · ⏳${mp.expiryLine(i).replace(/^⏳ expires in /, '').replace(' (own setting)', '*')}` : ''}${withOwner ? ` · ${i.ownerNumber ? plus(i.ownerNumber) : '⚠️ no owner'}` : ''}`;
@@ -357,16 +400,19 @@ const mplist = cmd(['mplist'], 'List products / requests / owners', async (x) =>
       `Products: *${act('sell').length}* active${off('sell').length ? ` · ${off('sell').length} inactive` : ''}`,
       `Requests: *${act('request').length}* active${off('request').length ? ` · ${off('request').length} inactive` : ''}`,
       ...(exp().length ? [`⌛ Expired: *${exp().length}* (relist: *${x.p}mprelist all*)`] : []),
+      ...(arch().length ? [`📦 Archived: *${arch().length}* (not posted · see *${x.p}mplist archived*)`] : []),
       `Groups: *${mp.groupList().length}*${mp.settings().skip.length ? ` (${mp.settings().skip.length} skipped)` : ''} · Speed: *${mp.settings().speed}* · Default expiry: *${mp.settings().expiryDays ? mp.settings().expiryDays + 'd' : 'never'}*`,
       `Smart post: ${st.enabled ? `ON (${st.window.from}–${st.window.to}, next ${st.next})` : 'OFF'}`,
-      '', `Details: *${x.p}mplist sell* · *${x.p}mplist request* · *${x.p}mplist owner* · *${x.p}mplist expired*`,
+      '', `Details: *${x.p}mplist sell* · *${x.p}mplist request* · *${x.p}mplist owner* · *${x.p}mplist expired* · *${x.p}mplist archived*`,
     ].join('\n').replace(/\n\n\n/g, '\n\n').replace(/\n\n(Groups:)/, '\n$1'));
   }
   if (sub === 'sell' || sub === 'request') {
     const a = act(sub), o = off(sub);
-    if (!a.length && !o.length) return x.say(`No ${sub === 'sell' ? 'products' : 'requests'} yet.`);
+    const ar = arch(sub);
+    if (!a.length && !o.length && !ar.length) return x.say(`No ${sub === 'sell' ? 'products' : 'requests'} yet.`);
     const out = [`🛒 *${sub === 'sell' ? 'Products' : 'Requests'}* (${a.length} active)`, ...a.map((i) => row(i))];
     if (o.length) out.push('', `⏸ *Inactive* (${o.length})`, ...o.map((i) => row(i)));
+    if (ar.length) out.push('', `📦 *Archived* (${ar.length}) — not posted`, ...ar.map((i) => row(i)));
     return x.sayLong(out.join('\n'));
   }
   if (sub === 'expired') {
@@ -374,13 +420,18 @@ const mplist = cmd(['mplist'], 'List products / requests / owners', async (x) =>
     if (!e.length) return x.say('No expired listings.');
     return x.sayLong([`⌛ *Expired* (${e.length}) — *${x.p}mprelist ID* or *${x.p}mprelist all*`, ...e.map((i) => `*${i.id}* ${one(i.caption, 30)} · ${expiryTag(i).replace('⌛ ', '')}`)].join('\n'));
   }
+  if (sub === 'archived' || sub === 'archive') {
+    const a = arch();
+    if (!a.length) return x.say(`📦 Nothing archived. Archive with *${x.p}mparchive ID* (or reply to a post).`);
+    return x.sayLong([`📦 *Archived* (${a.length}) — kept, never posted, never expire`, ...a.map((i) => `${i.type === 'request' ? '🔎' : '🛍'} ${row(i)}`), '', `Bring back: *${x.p}mpunarchive ID* or *all* · delete them: *${x.p}mpdelete archived confirm*`].join('\n'));
+  }
   if (sub === 'owner' || sub === 'owners') {
     const a = act();
     if (!a.length) return x.say('Nothing listed yet.');
     const out = [`📞 *All active listings + owners* (${a.length})`, ...a.map((i) => `${i.type === 'request' ? '🔎' : '🛍'} ${row(i, true)}`)];
     return x.sayLong(out.join('\n'));
   }
-  return x.say(`Usage: *${x.p}mplist* · *${x.p}mplist sell* · *${x.p}mplist request* · *${x.p}mplist owner* · *${x.p}mplist expired*`);
+  return x.say(`Usage: *${x.p}mplist* · *${x.p}mplist sell* · *${x.p}mplist request* · *${x.p}mplist owner* · *${x.p}mplist expired* · *${x.p}mplist archived*`);
 });
 
 // ───────────────────────────── groups ─────────────────────────────
@@ -453,12 +504,16 @@ const mpgroup = cmd(['mpgroup', 'mpgroups'], 'Manage marketplace groups by JID',
     if (!list.length) return x.say(`No groups yet. Use *${x.p}mpgadd* inside a group, or *${x.p}mpgadd JID JID …*.`);
     const names = await mp.groupNames(x.getSock);
     const out = [`👥 *Marketplace groups* (${list.length})`];
-    list.forEach((j, i) => out.push(`${i + 1}. ${mp.nameOf(j, names) || '(unknown name)'}${names && !names[j] ? ' ⚠️ bot not in it' : ''}${mp.isSkipped(j) ? ' ⏭ skipped' : ''}\n    ${j}`));
+    const ov = await mp.groupOverview(x.getSock).catch(() => ({ rows: [] }));
+    const info = new Map(ov.rows.map((g) => [g.jid, g]));
+    const state = (j) => { const g = info.get(j); return g ? ` · ${g.locked ? (g.admin ? 'locked (bot admin)' : "locked (bot can't post)") : 'open'} · ${g.size} members` : ''; };
+    list.forEach((j, i) => out.push(`${i + 1}. ${mp.nameOf(j, names) || '(unknown name)'}${names && !names[j] ? ' ⚠️ bot not in it' : ''}${mp.isSkipped(j) ? ' ⏭ skipped' : ''}${state(j)}\n    ${j}`));
     return x.sayLong(out.join('\n'));
   }
   if (sub === 'all' || sub === 'pick') {
-    const meta = await x.getSock().groupFetchAllParticipating();
-    const all = Object.entries(meta || {}).map(([k, g]) => ({ jid: g.id || k, name: g.subject || '(no name)' })).sort((a, b) => a.name.localeCompare(b.name));
+    const ov = await mp.groupOverview(x.getSock);
+    if (ov.error) return x.say(`⚠️ Couldn't read the group list from WhatsApp right now (${ov.error}). Try again in a moment.`);
+    const all = ov.rows;
     if (!all.length) return x.say('The bot is not in any groups.');
     if (sub === 'pick') {
       if (!rest.length) return x.say(`Usage: *${x.p}mpgroup pick 1 4 7* — numbers from *${x.p}mpgroup all*`);
@@ -467,10 +522,29 @@ const mpgroup = cmd(['mpgroup', 'mpgroups'], 'Manage marketplace groups by JID',
       if (bad.length) await x.say(`⚠️ Not a valid number: ${bad.join(', ')}`);
       return picked.length ? addGroupsFlow(x, picked) : undefined;
     }
-    const have = new Set(mp.groupList());
-    const out = [`📋 *All groups the bot is in* (${all.length}) — ✅ = already in marketplace`];
-    all.forEach((g, i) => out.push(`${i + 1}. ${have.has(g.jid) ? '✅ ' : ''}${g.name}\n    ${g.jid}`));
-    out.push('', `Add some: *${x.p}mpgroup pick 1 4 7* (numbers above) · or *${x.p}mpgadd JID JID …*`);
+    // filters: added | new | open | locked   ·   links
+    const words = rest.map((w) => w.toLowerCase());
+    const wantLinks = words.some((w) => /^links?$/.test(w));
+    const flt = words.find((w) => ['added', 'new', 'open', 'locked', 'blocked'].includes(w));
+    const keep = { added: (g) => g.inMp, new: (g) => !g.inMp, open: (g) => !g.locked, locked: (g) => g.locked, blocked: (g) => !g.canPost }[flt] || (() => true);
+    const num = new Map(all.map((g, i) => [g.jid, i + 1]));          // numbers never change with the filter
+    const shown = all.filter(keep);
+    if (!shown.length) return x.say(`No groups match "${flt}".`);
+    let links = {};
+    if (wantLinks) {
+      const adminRows = shown.filter((g) => g.admin);
+      const cap = 60;
+      if (adminRows.length > cap) await x.say(`🔗 Reading links for the first ${cap} of ${adminRows.length} groups where the bot is admin — narrow it with *${x.p}mpgroup all new links* / *added links* / *open links* for the rest.`);
+      else await x.say(`🔗 Reading invite links for ${adminRows.length} group${adminRows.length === 1 ? '' : 's'} where the bot is admin…`);
+      links = await mp.inviteLinks(x.getSock, adminRows.slice(0, cap));
+    }
+    const tag = (g) => [g.locked ? (g.admin ? 'locked (bot is admin, can post)' : "locked (bot can't post)") : 'open', g.size ? `${g.size} members` : null, g.admin ? 'bot admin' : null, g.skipped ? 'skipped' : null, g.community ? 'community' : null].filter(Boolean).join(' · ');
+    const rowOf = (g) => [`${num.get(g.jid)}. ${g.name}`, `    ${tag(g)}`, `    ${g.jid}`, ...(wantLinks ? [`    ${links[g.jid] ? 'link: ' + links[g.jid] : g.admin ? 'link: could not read' : 'link: none (bot is not admin)'}`] : [])].join('\n');
+    const inMp = shown.filter((g) => g.inMp), notIn = shown.filter((g) => !g.inMp);
+    const out = [`📋 *Groups the bot is in* (${all.length}) — in marketplace: *${all.filter((g) => g.inMp).length}* · not in it: *${all.filter((g) => !g.inMp).length}* · locked: *${all.filter((g) => g.locked).length}* (can't post in ${all.filter((g) => !g.canPost).length})${flt ? ` · showing: ${flt}` : ''}`];
+    if (inMp.length) out.push('', `✅ *IN the marketplace* (${inMp.length})`, ...inMp.map(rowOf));
+    if (notIn.length) out.push('', `➕ *NOT in the marketplace* (${notIn.length})`, ...notIn.map(rowOf));
+    out.push('', `Add: *${x.p}mpgroup pick 1 4 7* (the numbers above) · *${x.p}mpgadd JID JID …*`, `Filter: *${x.p}mpgroup all new|added|open|locked* · add *links* to also get invite links (needs bot admin)`);
     return x.sayLong(out.join('\n'));
   }
   if (sub === 'clear') {
@@ -543,12 +617,14 @@ const mppost = cmd(['mppost'], 'Preview or post listings to the marketplace grou
       if (!it) return x.say(`⚠️ No listing with ID *${idTok}*.`);
       if (it.status === 'inactive') return x.say(`⚠️ *${it.id}* is inactive — bring it back with *${x.p}mprestore ${it.id}*.`);
       if (it.status === 'expired') return x.say(`⌛ *${it.id}* has expired — bring it back with *${x.p}mprelist ${it.id}*.`);
+      if (it.status === 'archived') return x.say(`📦 *${it.id}* is archived — bring it back with *${x.p}mpunarchive ${it.id}* first.`);
       list = [it];
     } else {
       const viaReply = x.m.quoted ? mp.itemFromQuoted(x.m.quoted) : null;
       if (viaReply) {
         if (viaReply.status === 'inactive') return x.say(`⚠️ *${viaReply.id}* is inactive — bring it back with *${x.p}mprestore ${viaReply.id}*.`);
         if (viaReply.status === 'expired') return x.say(`⌛ *${viaReply.id}* has expired — bring it back with *${x.p}mprelist ${viaReply.id}*.`);
+        if (viaReply.status === 'archived') return x.say(`📦 *${viaReply.id}* is archived — bring it back with *${x.p}mpunarchive ${viaReply.id}* first.`);
         list = [viaReply];
       } else list = mp.activeItems();
     }
@@ -565,6 +641,8 @@ const mppost = cmd(['mppost'], 'Preview or post listings to the marketplace grou
     `Estimated time: ~${mp.fmtDur(mp.estimateMs(list.length, groups0.length))} · speed *${mp.settings().speed}*${mp.settings().skip.length ? ` · ${mp.settings().skip.length} group(s) skipped` : ''}`, ''];
   list.slice(0, 25).forEach((i, n) => lines.push(`${n + 1}. *${i.id}* ${one(i.caption, 34)} · ${(i.media || []).length > 1 ? `📚 album of ${i.media.length}` : (i.media || []).length ? '🖼 1' : 'text'}`));
   if (list.length > 25) lines.push(`…and ${list.length - 25} more`);
+  const nArch = Object.values(mp.items()).filter((i) => i.status === 'archived').length;
+  if (nArch) lines.push(`📦 ${nArch} archived (not included)`);
   if (!groups0.length) lines.push('', `⚠️ No groups yet — *${x.p}mpgadd* in a group, or *${x.p}mpgroup add JID*.`);
   else if (list.length) lines.push('', `▶️ *${x.p}mppost go* — post all · *${x.p}mppost go ID* — one item · *${x.p}mppost go to JID* — one group`);
   if (mp.currentRun()) lines.push('', '⏳ A run is in progress right now.');
@@ -809,4 +887,4 @@ const mpdelmedia = cmd(['mpdelmedia', 'mpremovemedia', 'mprmmedia'], 'Remove pho
   await x.say(`🗑 Removed *${r.removed}* file${r.removed === 1 ? '' : 's'} from *${item.id}* · ${r.left} left${r.left ? '' : ' (it will post as text only)'}${r.ignored ? `\n⚠️ ${r.ignored} number(s) did not exist.` : ''}\nAdd more any time with *${x.p}mpadd*.`);
 });
 
-module.exports = [help, mpsell, mpadd, mprequest, mpedit, mpowner, mpdelete, mpremove, mprestore, mpview, mplist, mpgadd, mpgremove, mpgroup, mpjid, mppost, mpcancel, mpbroadcast, mpsmart, mpposted, mpexpire, mprelist, mpspeed, mpbackup, mpimport, mpreport, mpdelmedia];
+module.exports = [help, mpsell, mpadd, mprequest, mpedit, mpowner, mpdelete, mpremove, mprestore, mpview, mplist, mpgadd, mpgremove, mpgroup, mpjid, mppost, mpcancel, mpbroadcast, mpsmart, mpposted, mpexpire, mprelist, mpspeed, mpbackup, mpimport, mpreport, mpdelmedia, mparchive, mpunarchive];
