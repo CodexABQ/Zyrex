@@ -18,6 +18,7 @@ const CATEGORY_INFO = {
   custom: 'Your own commands, aliases and triggers',
   statistics: 'Usage, uptime and diagnostics',
   sticker: 'Sticker tools',
+  download: 'TikTok, Twitter/X and Instagram downloads',
   marketplace: 'Listings, posting and broadcasts',
   owner: 'Owner controls',
 };
